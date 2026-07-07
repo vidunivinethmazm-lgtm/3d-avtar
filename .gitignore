@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+
+# Avatar pipeline runtime artifacts
+saved_models/
+output/
+server/sessions/
+server/ai_sessions/
+
+# Codex tool cache / generated data
+.codex/
+
+# Nested repo (tracked separately)
+mobile/
+
+# Editor
+.vscode/

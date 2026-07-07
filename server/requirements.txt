@@ -1,0 +1,13 @@
+# Flask API dependencies (server/app.py).
+#
+# This is enough to run the backend in mock mode
+# (AVATAR_PIPELINE_MOCK=1, the default) on a machine without TensorFlow.
+#
+# For real mode (AVATAR_PIPELINE_MOCK=0), also install the project root's
+# requirements.txt (TensorFlow + friends).
+
+flask>=3.0
+numpy
+pandas
+pillow
+opencv-python

@@ -1,0 +1,52 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(powershell -Command \"Get-Process -Id 32876 | Select-Object Id,ProcessName,Path\")",
+      "Bash(curl -s http://localhost:8081/status)",
+      "Bash(curl -s -o nul -w \"%{http_code}\\\\n\" \"http://localhost:8081/index.bundle?platform=web&dev=true\")",
+      "Bash(curl -s \"http://localhost:8081/index.bundle?platform=web&dev=true\" -o /tmp/bundle.js)",
+      "Bash(python3 -c ' *)",
+      "Bash(node -e ' *)",
+      "Bash(curl -s \"http://localhost:8081/index.bundle?platform=web&dev=true\" -o bundle_tmp.js)",
+      "Bash(npx --yes playwright install chromium)",
+      "Bash(node pw_diag.js)",
+      "Bash(node -e \"console.log\\(require\\('./package.json'\\).dependencies.playwright || 'not in deps'\\)\")",
+      "Bash(git status *)",
+      "Bash(git diff *)",
+      "Bash(curl -s -o /dev/null -w \"%{http_code}\\\\n\" http://localhost:8081/ --max-time 5)",
+      "Bash(curl -s -o /dev/null -w \"%{http_code}\\\\n\" http://localhost:5000/api/health --max-time 5)",
+      "Bash(python verify_face_customize.py)",
+      "Bash(curl -s -o /dev/null -w \"%{http_code}\\\\n\" http://localhost:5000/api/health --max-time 3)",
+      "Bash(python scripts/bake_makehuman_morphs.py)",
+      "Bash(python)",
+      "Bash(\"/c/Program Files/Blender Foundation/Blender 5.1/blender.exe\" --background --python scripts/_test_uv.py)",
+      "Bash(python3 -)",
+      "Bash(node -e \"console.log\\(require\\('three/package.json'\\).version\\)\")",
+      "Bash(node -e \"console.log\\(JSON.stringify\\(require\\('./node_modules/three/package.json'\\).exports, null, 2\\)\\)\")",
+      "Bash(cd \"/d/New avatar\" && rm mobile/_validate_bake.mjs scripts/_validate_bake.mjs && ls .codex/generated_makehuman/)",
+      "Bash(curl -s -o /dev/null -w \"%{http_code}\\\\n\" http://localhost:8081 --max-time 5)",
+      "PowerShell(Start-Process \"http://localhost:8081\")",
+      "Bash(mkdir -p .codex/generated_makehuman/_old_placeholders)",
+      "Bash(cp mobile/assets/avatars/male.glb mobile/assets/avatars/female.glb .codex/generated_makehuman/_old_placeholders/)",
+      "Bash(cp .codex/generated_makehuman/male.glb .codex/generated_makehuman/female.glb mobile/assets/avatars/)",
+      "Bash(tee /tmp/expo_web.log)",
+      "Bash(curl -s -o /tmp/web_index.html -w \"%{http_code}\\\\n\" http://localhost:8088/)",
+      "Bash(curl -s -o /tmp/web_bundle.js -w \"HTTP_CODE=%{http_code} SIZE=%{size_download}\\\\n\" \"http://localhost:8088/index.ts.bundle?platform=web&dev=true&hot=false&lazy=true&transform.engine=hermes&transform.routerRoot=app&unstable_transformProfile=hermes-stable\")",
+      "Bash(cd \"/d/New avatar/mobile\" && rm -f .tmp-check.js .tmp-check.png /tmp/bundle8081.js)",
+      "Bash(curl -s -o /tmp/bundle8096.js -w \"%{http_code} %{size_download}\\\\n\" \"http://localhost:8096/index.ts.bundle?platform=web&dev=true&hot=false\")",
+      "Bash(node .tmp-verify-input.js)",
+      "Bash(node .tmp-debug.js)",
+      "Bash(node .tmp-verify-reset.js)",
+      "Bash(rm -f .tmp-verify-input.js .tmp-verify-reset.js .tmp-debug.js)",
+      "Bash(rm -rf .tmp-screenshots)",
+      "Bash(rm -f src/__devMock.ts)",
+      "Bash(rm -f /tmp/bundle8096.js /tmp/expo8096.log)",
+      "Bash(taskkill //F //PID 33620)",
+      "Bash(curl -s --max-time 5 http://localhost:5000/api/health)",
+      "Bash(curl -s --max-time 5 http://localhost:8000/ -o /dev/null -w \"%{http_code}\\\\n\")"
+    ],
+    "additionalDirectories": [
+      "d:\\d\\New avatar\\mobile"
+    ]
+  }
+}
