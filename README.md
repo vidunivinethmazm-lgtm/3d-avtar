@@ -222,3 +222,5 @@ New avatar/                          (project root)
     │   └── screens/                 <- Profile, Avatar, Wardrobe, TryOn
     └── assets/clothing/             <- sample garment PNGs
 ```
+#   3 d - a v t a r  
+ 
