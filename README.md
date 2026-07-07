@@ -223,4 +223,4 @@ New avatar/                          (project root)
     └── assets/clothing/             <- sample garment PNGs
 ```
 #   3 d - a v t a r  
- 
+ # 3d-avtar
