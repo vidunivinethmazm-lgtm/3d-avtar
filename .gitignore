@@ -15,8 +15,9 @@ server/garment_fits/
 # Codex tool cache / generated data
 .codex/
 
-# Nested repo (tracked separately)
-mobile/
+# React Native
+mobile/node_modules/
+mobile/.expo/
 
 # Editor
 .vscode/
