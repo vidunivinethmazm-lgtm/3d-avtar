@@ -287,6 +287,7 @@ def build_personalized_glb(
     blend_mode: str = "feather",
     face_width: int | None = None,
     face_height: int | None = None,
+    texture_png_override: bytes | None = None,
 ) -> bytes:
     """Personalized GLB: the baked MakeHuman base mesh for `gender`, deformed
     by the 6 morph weights derived from `body3d_params`/`face_shape`, scaled
@@ -300,6 +301,11 @@ def build_personalized_glb(
     the face crop from the user's selfie), the head is additionally scaled to
     match the face crop aspect ratio — ensuring the face texture fits
     naturally on the 3D head without UV warping distortion.
+
+    When ``texture_png_override`` is provided (pre-built multi-angle composite
+    texture PNG bytes), it is used directly — bypassing both the Delaunay warp
+    and the centre-paste paths.  This is used by the multi-angle face texture
+    pipeline (``multi_angle_texture.build_multi_angle_texture``).
     """
     glb_bytes, base_positions, deltas = _load_base(_ASSET_GENDER.get(gender, "female"))
     weights = compute_morph_weights(body3d_params, face_shape)
@@ -317,9 +323,9 @@ def build_personalized_glb(
         head_width_adj = np.clip((aspect_ratio_factor - 1.0) * 2.0, -0.5, 0.5)
         weights["headWidth"] = np.clip(weights["headWidth"] + head_width_adj, -1.0, 1.0)
 
-        print(f"✅ Head scaled by aspect ratio: user={user_aspect:.3f}, "
+        print(f"[build_personalized_glb] Head scaled by aspect ratio: user={user_aspect:.3f}, "
               f"default={DEFAULT_ASPECT_RATIO:.2f}, factor={aspect_ratio_factor:.3f}, "
-              f"headWidth_adj={head_width_adj:+.3f} → final={weights['headWidth']:.3f}")
+              f"headWidth_adj={head_width_adj:+.3f} -> final={weights['headWidth']:.3f}")
 
     positions = base_positions.copy()
     for name, weight in weights.items():
@@ -330,6 +336,13 @@ def build_personalized_glb(
     if base_height > 0:
         positions *= (height_cm / 100.0) / base_height
 
+    # ── Use pre-built texture (multi-angle composite) if provided ───────
+    if texture_png_override is not None:
+        print(f"[build_personalized_glb] Using pre-built texture ({len(texture_png_override)} bytes) — "
+              f"bypassing Delaunay warp and centre-paste")
+        return _write_glb(glb_bytes, positions, texture_png_override)
+
+    # ── Standard texture building (Delaunay warp or centre-paste) ───────
     texture_png = _build_texture(skin_rgb, face_crop,
                                  selfie_rgb=selfie_rgb,
                                  landmarks_2d=landmarks_2d,

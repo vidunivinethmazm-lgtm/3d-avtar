@@ -14,15 +14,30 @@ Two modes, selected by the AVATAR_PIPELINE_MOCK env var (default "1"):
   MoveNet via `controller.load_pipeline_models()` (requires TensorFlow and
   `saved_models/`, see avatar_pipeline/README.md).
 
-Phase B (`POST /api/avatars/<id>/tryon`) always uses the real Model 5 TPS
-warp via `pipeline_types.dress_avatar` — it has no TensorFlow dependency in
-either mode.
+Clothing:
+- Catalog garments (legacy, kept for existing items): `GET /api/garments` +
+  `POST /api/avatars/<id>/wear` (see `avatar_pipeline.model6_body3d.
+  garment_mesh`) — garments are cut from the same MakeHuman base mesh as the
+  body and share its morph weights + height, so they track the avatar's
+  body shape without any skeleton/rig. No TensorFlow, no external API, no
+  mock mode.
+- Adaptive garment fitting (Model 7, the primary flow — user-uploaded
+  garment photos instead of a fixed catalog): `POST
+  /api/avatars/<id>/fit-garment` + `GET
+  /api/avatars/<id>/fitted-garment/<fit_id>.glb` (see
+  `avatar_pipeline.model7_garment_fitting`). Runs background removal ->
+  segmentation -> Unique3D image-to-3D garment mesh generation (see
+  `UNIQUE3D_ENABLED`/`UNIQUE3D_ENDPOINT`) -> front/back texture projection
+  -> avatar-to-garment region ratios -> Blender-based (or mock, see
+  `GARMENT_FIT_MOCK`) region-wise fitting of the *actual generated garment
+  mesh* — never a generic template. The response's `is_mock` flag is `true`
+  whenever Unique3D/Blender aren't both configured, so the mobile app never
+  shows a placeholder as the final result.
 
-Also serves the AI try-on + image-to-3D pipeline (`/api/ai-tryon/...`, see
-`server/ai_tryon/`) — a separate, simpler flow that sends a person photo and
-a clothing photo to Gemini for a 2D try-on image, then to a pluggable
-image-to-3D provider for a `.glb` avatar. Controlled by AI_TRYON_MOCK (default
-"1") and IMAGE_TO_3D_PROVIDER (default "mock"), both of which need no API keys.
+Model 5 (`avatar_pipeline/model5_tryon`, 2D TPS warp) and the AI try-on +
+image-to-3D pipeline (`/api/ai-tryon/...`, see `server/ai_tryon/` — Gemini 2D
+try-on image + a pluggable image-to-3D provider) are both superseded by the
+garment endpoints above and unused by the mobile app now, but left in place.
 
 Run:
     python -m server.app                          # mock mode, :5000
@@ -39,10 +54,13 @@ import numpy as np
 from flask import Flask, Response, jsonify, request
 from PIL import Image, UnidentifiedImageError
 
-from avatar_pipeline.model5_tryon.predict import GARMENT_LANDMARKS
 from avatar_pipeline.model6_body3d.face_customization import apply_face_customization
-from avatar_pipeline.pipeline_types import ClothingItem, dress_avatar
-from server import storage, users
+from avatar_pipeline.model6_body3d.garment_mesh import build_garment_glb, list_garments
+from avatar_pipeline.model7_garment_fitting import (
+    GARMENT_PIPELINE_MODE, PIPELINE_MODES, GarmentFittingError, run_garment_fitting,
+)
+from avatar_pipeline.model7_garment_fitting.multiview.pipeline import run_multiview_tryon_fitting
+from server import garment_fit_storage, storage, users
 from server.ai_tryon import ai_session_storage, gemini_client, image_to_3d
 from server.ai_tryon.gemini_client import generate_tryon_image
 from server.ai_tryon.image_to_3d import get_provider
@@ -258,6 +276,21 @@ def get_avatar(avatar_id):
 
 @app.route("/api/avatars/<avatar_id>/customize-face", methods=["POST"])
 def customize_face(avatar_id):
+    """Single-image or multi-angle face customization.
+
+    Body (single-image mode — existing behaviour):
+        { "faceImage": "<base64 front face>", ... }
+
+    Body (multi-angle mode — front + left + right profiles):
+        { "faceImage": "<base64 front>", "leftFaceImage": "<base64 left>",
+          "rightFaceImage": "<base64 right>", ... }
+
+    When ``leftFaceImage`` AND ``rightFaceImage`` are provided, uses the
+    multi-angle projective texture pipeline (``multi_angle_texture``) to
+    create a composite UV texture from all 3 angles — producing a 360°-
+    natural face texture.  Otherwise falls back to single-image Delaunay
+    warping.
+    """
     avatar_result = storage.get(avatar_id)
     if avatar_result is None:
         return jsonify({"error": "unknown avatar_id"}), 404
@@ -266,9 +299,9 @@ def customize_face(avatar_id):
     if not features:
         return jsonify({"error": "JSON body required"}), 400
 
-    # If faceImage is provided, decode the full selfie and generate
-    # approximate landmarks for Delaunay-triangulation face-texture warping
-    # (see face_texture_builder.py).
+    from avatar_pipeline.model6_body3d.face_features import estimate_face_landmarks
+
+    # ── Decode front face image ─────────────────────────────────────────
     selfie_rgb = None
     landmarks_2d = None
     face_image_b64 = features.get("faceImage")
@@ -276,10 +309,32 @@ def customize_face(avatar_id):
         try:
             raw = base64.b64decode(face_image_b64, validate=True)
             selfie_rgb = np.array(Image.open(io.BytesIO(raw)).convert("RGB"), dtype=np.uint8)
-            from avatar_pipeline.model6_body3d.face_features import estimate_face_landmarks
             landmarks_2d = estimate_face_landmarks(selfie_rgb)
         except Exception:
-            # Non-critical: fall through to centre-paste method
+            pass
+
+    # ── Decode left/right face images (multi-angle mode) ────────────────
+    left_rgb = None
+    right_rgb = None
+    left_landmarks = None
+    right_landmarks = None
+
+    left_b64 = features.get("leftFaceImage")
+    if left_b64:
+        try:
+            raw = base64.b64decode(left_b64, validate=True)
+            left_rgb = np.array(Image.open(io.BytesIO(raw)).convert("RGB"), dtype=np.uint8)
+            left_landmarks = estimate_face_landmarks(left_rgb)
+        except Exception:
+            pass
+
+    right_b64 = features.get("rightFaceImage")
+    if right_b64:
+        try:
+            raw = base64.b64decode(right_b64, validate=True)
+            right_rgb = np.array(Image.open(io.BytesIO(raw)).convert("RGB"), dtype=np.uint8)
+            right_landmarks = estimate_face_landmarks(right_rgb)
+        except Exception:
             pass
 
     try:
@@ -290,6 +345,10 @@ def customize_face(avatar_id):
             landmarks_2d=landmarks_2d,
             blend_mode="feather",
             gender_override=gender_override,
+            left_rgb=left_rgb,
+            right_rgb=right_rgb,
+            left_landmarks=left_landmarks,
+            right_landmarks=right_landmarks,
         )
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
@@ -339,34 +398,228 @@ def get_avatar_mesh(avatar_id):
     return Response(avatar_result.avatar_mesh_glb, mimetype="model/gltf-binary")
 
 
-@app.route("/api/avatars/<avatar_id>/tryon", methods=["POST"])
-def tryon(avatar_id):
-    # Clothing try-on (Model 5) is permanently disabled — the TPS warp
-    # produces distorted, unusable output.  The 3D avatar pipeline (Models
-    # 1/3/4/6) is the supported path.
-    return jsonify({"error": "clothing try-on is disabled"}), 501
-    # --- original implementation (kept for reference) ---
-    # avatar_result = storage.get(avatar_id)
-    # if avatar_result is None:
-    #     return jsonify({"error": "unknown avatar_id"}), 404
-    # clothing_file = request.files.get("clothing")
-    # if clothing_file is None:
-    #     return jsonify({"error": "'clothing' file is required"}), 400
-    # category = request.form.get("category", "upper_body")
-    # if category not in GARMENT_LANDMARKS:
-    #     return jsonify({
-    #         "error": f"'category' must be one of {sorted(GARMENT_LANDMARKS)}",
-    #     }), 400
-    # clothing_rgba = _read_image(clothing_file, "RGBA")
-    # if clothing_rgba is None:
-    #     return jsonify({"error": "'clothing' could not be read as an image"}), 400
-    # clothing_item = ClothingItem(
-    #     rgb=clothing_rgba[..., :3],
-    #     mask=clothing_rgba[..., 3],
-    #     category=category,
-    # )
-    # dressed = dress_avatar(avatar_result, clothing_item)
-    # return jsonify({"dressed_image": _image_to_data_uri(dressed)})
+@app.route("/api/garments", methods=["GET"])
+def get_garments():
+    """Lists the 3D garment catalog (`garment_mesh._GARMENT_CATALOG`) — each
+    item's id/name/category/color, for the mobile wardrobe screen."""
+    return jsonify({"garments": list_garments()})
+
+
+@app.route("/api/avatars/<avatar_id>/wear", methods=["POST"])
+def wear_garment(avatar_id):
+    """Builds a garment `.glb` shaped to this avatar's body (same morph
+    weights + height as `avatar_mesh_glb`, see `garment_mesh.build_garment_glb`)
+    and returns a URL to fetch it. Stateless: the garment isn't stored on the
+    avatar, it's rebuilt from `avatar_result.body3d_params` on every request/
+    GET of the URL.
+
+    Body: {"garment_id": "<id from GET /api/garments>"}
+    """
+    avatar_result = storage.get(avatar_id)
+    if avatar_result is None:
+        return jsonify({"error": "unknown avatar_id"}), 404
+
+    body = request.get_json(silent=True) or {}
+    garment_id = body.get("garment_id")
+    if not garment_id:
+        return jsonify({"error": "'garment_id' is required"}), 400
+
+    face_shape = (avatar_result.facial_analysis or {}).get("face_shape", "oval")
+    garment_glb = build_garment_glb(
+        garment_id, avatar_result.body3d_params, face_shape, gender=avatar_result.gender,
+    )
+    if garment_glb is None:
+        return jsonify({"error": f"unknown garment_id {garment_id!r}"}), 404
+
+    return jsonify({
+        "garment_mesh_url": f"/api/avatars/{avatar_id}/garment.glb?garment_id={garment_id}",
+    })
+
+
+@app.route("/api/avatars/<avatar_id>/garment.glb", methods=["GET"])
+def get_avatar_garment(avatar_id):
+    avatar_result = storage.get(avatar_id)
+    if avatar_result is None:
+        return jsonify({"error": "unknown avatar_id"}), 404
+
+    garment_id = request.args.get("garment_id")
+    if not garment_id:
+        return jsonify({"error": "'garment_id' query param is required"}), 400
+
+    face_shape = (avatar_result.facial_analysis or {}).get("face_shape", "oval")
+    garment_glb = build_garment_glb(
+        garment_id, avatar_result.body3d_params, face_shape, gender=avatar_result.gender,
+    )
+    if garment_glb is None:
+        return jsonify({"error": f"unknown garment_id {garment_id!r}"}), 404
+
+    return Response(garment_glb, mimetype="model/gltf-binary")
+
+
+@app.route("/api/avatars/<avatar_id>/fit-garment", methods=["POST"])
+def fit_garment(avatar_id):
+    """Adaptive garment fitting (Model 7, replaces the catalog `/wear` flow
+    for new garments): runs `avatar_pipeline.model7_garment_fitting.
+    run_garment_fitting` on a user-uploaded front + back garment photo pair,
+    fitted to this avatar's `body3d_params`.
+
+    multipart/form-data: garment_front (file), garment_back (file),
+    garment_type ("dress" | "upper_body" | "lower_body"), optional
+    pipeline_mode ("adaptive_template" | "multiview_tryon", default
+    GARMENT_PIPELINE_MODE).
+
+    EXPERIMENTAL: when pipeline_mode=multiview_tryon, also requires
+    person_front + person_back (full-body photos of the avatar's own user)
+    and runs `avatar_pipeline.model7_garment_fitting.multiview.pipeline.
+    run_multiview_tryon_fitting` instead — see that module's docstring. The
+    default (pipeline_mode omitted, or explicitly adaptive_template) is
+    completely unchanged from the existing behavior.
+    """
+    avatar_result = storage.get(avatar_id)
+    if avatar_result is None:
+        return jsonify({"error": "unknown avatar_id"}), 404
+
+    front_file = request.files.get("garment_front")
+    back_file = request.files.get("garment_back")
+    garment_type = request.form.get("garment_type")
+    pipeline_mode = request.form.get("pipeline_mode") or GARMENT_PIPELINE_MODE
+
+    if pipeline_mode not in PIPELINE_MODES:
+        return jsonify({"error": f"'pipeline_mode' must be one of {PIPELINE_MODES}, got {pipeline_mode!r}"}), 400
+
+    if pipeline_mode == "multiview_tryon":
+        person_front_file = request.files.get("person_front")
+        person_back_file = request.files.get("person_back")
+
+        try:
+            multiview_result = run_multiview_tryon_fitting(
+                person_front_file, person_back_file, front_file, back_file, garment_type,
+            )
+        except GarmentFittingError as exc:
+            return jsonify({"error": str(exc)}), 400
+
+        garment_fit_storage.save(
+            multiview_result.glb_bytes, texture_png=multiview_result.texture_png, fit_id=multiview_result.fit_id,
+        )
+        garment_fit_storage.save_tryon_previews(
+            multiview_result.fit_id, multiview_result.tryon_front_png, multiview_result.tryon_back_png,
+        )
+
+        return jsonify({
+            "fit_id": multiview_result.fit_id,
+            "garment_features": multiview_result.features.as_dict(),
+            # PIVOT: no longer computed — this mesh replaces the avatar
+            # rather than being fitted onto it (see is_full_avatar_replacement).
+            "region_scales": multiview_result.region_scales.as_dict() if multiview_result.region_scales else None,
+            # In multiview_tryon mode this URL is a full replacement avatar
+            # mesh (Unique3D reconstruction), not a garment overlay.
+            "garment_mesh_url": f"/api/avatars/{avatar_id}/fitted-garment/{multiview_result.fit_id}.glb",
+            "garment_texture_url": (
+                f"/api/avatars/{avatar_id}/fitted-garment/{multiview_result.fit_id}-texture.png"
+                if multiview_result.texture_png is not None else None
+            ),
+            "garment_tryon_front_url":
+                f"/api/avatars/{avatar_id}/fitted-garment/{multiview_result.fit_id}-tryon-front.png",
+            "garment_tryon_back_url":
+                f"/api/avatars/{avatar_id}/fitted-garment/{multiview_result.fit_id}-tryon-back.png",
+            "status": multiview_result.status,
+            "warnings": multiview_result.warnings,
+            "is_mock": multiview_result.is_mock,
+            # EXPERIMENTAL pipeline metadata — never claim real AI processing
+            # ran when a mock provider was used at any stage.
+            "pipeline_mode": "multiview_tryon",
+            "virtual_tryon_provider": multiview_result.virtual_tryon_provider,
+            "image_to_3d_provider": multiview_result.image_to_3d_provider,
+            "texture_provider": multiview_result.texture_provider,
+            "is_real_3d_generation": multiview_result.is_real_3d_generation,
+            "is_full_avatar_replacement": multiview_result.is_full_avatar_replacement,
+        })
+
+    try:
+        result = run_garment_fitting(
+            front_file, back_file, garment_type,
+            avatar_result.body3d_params, gender=avatar_result.gender,
+            avatar_mesh_glb=avatar_result.avatar_mesh_glb,
+        )
+    except GarmentFittingError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    garment_fit_storage.save(result.glb_bytes, texture_png=result.texture_png, fit_id=result.fit_id)
+
+    return jsonify({
+        "fit_id": result.fit_id,
+        "garment_features": result.features.as_dict(),
+        "region_scales": result.region_scales.as_dict(),
+        "garment_mesh_url": f"/api/avatars/{avatar_id}/fitted-garment/{result.fit_id}.glb",
+        "garment_texture_url": (
+            f"/api/avatars/{avatar_id}/fitted-garment/{result.fit_id}-texture.png"
+            if result.texture_png is not None else None
+        ),
+        "status": result.status,
+        "warnings": result.warnings,
+        # True unless a real Unique3D-generated mesh went through the real
+        # Blender fitting backend — see garment_mesh_generation.py /
+        # garment_fit_runner.py. The mobile app must show this distinctly,
+        # never present a mock result as the final fitted garment.
+        "is_mock": result.is_mock,
+        "pipeline_mode": "adaptive_template",
+    })
+
+
+@app.route("/api/avatars/<avatar_id>/fitted-garment/<fit_id>.glb", methods=["GET"])
+def get_fitted_garment(avatar_id, fit_id):
+    avatar_result = storage.get(avatar_id)
+    if avatar_result is None:
+        return jsonify({"error": "unknown avatar_id"}), 404
+
+    glb_bytes = garment_fit_storage.get(fit_id)
+    if glb_bytes is None:
+        return jsonify({"error": "unknown fit_id"}), 404
+
+    return Response(glb_bytes, mimetype="model/gltf-binary")
+
+
+@app.route("/api/avatars/<avatar_id>/fitted-garment/<fit_id>-texture.png", methods=["GET"])
+def get_fitted_garment_texture(avatar_id, fit_id):
+    """Serves the fitted garment's texture atlas (front photo on top half,
+    back photo on bottom half — see `blender_runner.build_garment_texture_atlas`)
+    out-of-band, for clients (React Native) that can't decode a GLB's
+    embedded bufferView image — same pattern as `/face-texture.png`."""
+    avatar_result = storage.get(avatar_id)
+    if avatar_result is None:
+        return jsonify({"error": "unknown avatar_id"}), 404
+
+    texture_png = garment_fit_storage.get_texture(fit_id)
+    if texture_png is None:
+        return jsonify({"error": "unknown fit_id, or it has no texture"}), 404
+
+    return Response(texture_png, mimetype="image/png")
+
+
+@app.route("/api/avatars/<avatar_id>/fitted-garment/<fit_id>-tryon-front.png", methods=["GET"])
+def get_fitted_garment_tryon_front(avatar_id, fit_id):
+    """EXPERIMENTAL — serves the front virtual-try-on preview image produced
+    by `pipeline_mode=multiview_tryon` (see `multiview/pipeline.py`)."""
+    return _get_tryon_preview(avatar_id, fit_id, "front")
+
+
+@app.route("/api/avatars/<avatar_id>/fitted-garment/<fit_id>-tryon-back.png", methods=["GET"])
+def get_fitted_garment_tryon_back(avatar_id, fit_id):
+    """EXPERIMENTAL — serves the back virtual-try-on preview image produced
+    by `pipeline_mode=multiview_tryon` (see `multiview/pipeline.py`)."""
+    return _get_tryon_preview(avatar_id, fit_id, "back")
+
+
+def _get_tryon_preview(avatar_id, fit_id, side):
+    avatar_result = storage.get(avatar_id)
+    if avatar_result is None:
+        return jsonify({"error": "unknown avatar_id"}), 404
+
+    preview_png = garment_fit_storage.get_tryon_preview(fit_id, side)
+    if preview_png is None:
+        return jsonify({"error": "unknown fit_id, or it has no try-on preview"}), 404
+
+    return Response(preview_png, mimetype="image/png")
 
 
 @app.route("/api/ai-tryon", methods=["POST"])

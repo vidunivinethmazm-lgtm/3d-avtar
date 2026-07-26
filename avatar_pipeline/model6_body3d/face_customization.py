@@ -86,7 +86,9 @@ def _decode_face_crop(face_image_b64):
 
 def apply_face_customization(avatar_result, features,
                              selfie_rgb=None, landmarks_2d=None,
-                             blend_mode="feather", gender_override=None):
+                             blend_mode="feather", gender_override=None,
+                             left_rgb=None, right_rgb=None,
+                             left_landmarks=None, right_landmarks=None):
     """Rebuilds `avatar_result`'s mesh/facial_analysis from the normalized
     facial-feature JSON `features` (see `NormalizedFacialFeatures` in
     `mobile/src/types.ts`). If `features['faceImage']` (base64 JPEG/PNG) is
@@ -97,35 +99,69 @@ def apply_face_customization(avatar_result, features,
     When ``selfie_rgb`` and ``landmarks_2d`` are provided, uses Delaunay-
     triangulation warping (``face_texture_builder.build_head_texture_warped``)
     for photorealistic face textures instead of simple center-paste.
+
+    When ``left_rgb``/``left_landmarks`` and ``right_rgb``/``right_landmarks``
+    are ALSO provided (multi-angle mode), uses projective multi-angle texture
+    mapping (``multi_angle_texture.build_multi_angle_texture``) to create a
+    composite UV texture from all 3 angles — front + left + right profiles.
+    This produces a 360°-natural face texture that looks correct from every
+    viewing angle (see ``multi-angle-texture-plan.md``).
     """
     _validate_features(features)
 
     print(f"[apply_face_customization] selfie_rgb={'set ' + str(np.asarray(selfie_rgb).shape) if selfie_rgb is not None else 'None'}, "
-          f"landmarks_2d={'None' if landmarks_2d is None else (np.asarray(landmarks_2d).shape if hasattr(landmarks_2d, '__len__') else landmarks_2d)}")
+          f"landmarks_2d={'None' if landmarks_2d is None else (np.asarray(landmarks_2d).shape if hasattr(landmarks_2d, '__len__') else landmarks_2d)}, "
+          f"multi_angle={'yes' if (left_rgb is not None and right_rgb is not None) else 'no'}")
 
     skin_rgb = np.array(hex_to_rgb(features["skinTone"]), dtype=np.float32)
 
     face_crop = None
     face_width = None
     face_height = None
-    if features.get("faceImage"):
-        # selfie_rgb is the decoded faceImage at full resolution (256×256);
-        # prefer it over the 128×128 downscale from _decode_face_crop to avoid
-        # a round-trip quality loss when the texture is later upscaled for paste.
-        face_crop = selfie_rgb if selfie_rgb is not None else _decode_face_crop(features["faceImage"])
+    prebuilt_texture_png = None  # for multi-angle composite
 
-        # Use the real pixel dimensions of the face crop in the ORIGINAL selfie,
-        # sent by the mobile client as faceCropWidth/faceCropHeight.
-        # These reflect the true face proportions (e.g. 220×300 px) before the
-        # image was resized to 256×256 for upload — re-detecting in the already-
-        # cropped image always gives aspect ≈ 1.0, which is useless for head scaling.
-        client_w = features.get("faceCropWidth")
-        client_h = features.get("faceCropHeight")
-        if client_w and client_h and client_w > 0 and client_h > 0:
-            face_width = int(client_w)
-            face_height = int(client_h)
-            print(f"[apply_face_customization] Face crop size (from client): {face_width}×{face_height} px, "
-                  f"aspect={face_width/face_height:.3f}")
+    # ── Multi-angle mode: build composite texture from 3 angles ─────────
+    has_multi_angle = (
+        selfie_rgb is not None and landmarks_2d is not None
+        and left_rgb is not None and left_landmarks is not None
+        and right_rgb is not None and right_landmarks is not None
+        and len(landmarks_2d) >= 468
+        and len(left_landmarks) >= 468
+        and len(right_landmarks) >= 468
+    )
+
+    if has_multi_angle:
+        from .multi_angle_texture import build_multi_angle_texture
+        print(f"[apply_face_customization] Using MULTI-ANGLE texture pipeline "
+              f"(front={landmarks_2d.shape}, left={left_landmarks.shape}, right={right_landmarks.shape})")
+        prebuilt_texture_png = build_multi_angle_texture(
+            selfie_rgb, left_rgb, right_rgb,
+            landmarks_2d, left_landmarks, right_landmarks,
+            tuple(int(round(c)) for c in skin_rgb[:3]),
+            texture_size=512,
+            blend_mode=blend_mode,
+        )
+        # Multi-angle already produced a full UV texture (skin + face composited).
+        # Don't pass selfie_rgb/landmarks to build_personalized_glb — use the
+        # pre-built texture instead.
+        face_crop = None
+        selfie_rgb_multi = None
+        landmarks_2d_multi = None
+    else:
+        # ── Standard single-image path ──────────────────────────────────
+        prebuilt_texture_png = None
+        selfie_rgb_multi = selfie_rgb
+        landmarks_2d_multi = landmarks_2d
+
+        if features.get("faceImage"):
+            face_crop = selfie_rgb if selfie_rgb is not None else _decode_face_crop(features["faceImage"])
+            client_w = features.get("faceCropWidth")
+            client_h = features.get("faceCropHeight")
+            if client_w and client_h and client_w > 0 and client_h > 0:
+                face_width = int(client_w)
+                face_height = int(client_h)
+                print(f"[apply_face_customization] Face crop size (from client): {face_width}×{face_height} px, "
+                      f"aspect={face_width/face_height:.3f}")
 
     body3d_params = dict(avatar_result.body3d_params)
     lo, hi = PARAM_RANGES["head_radius"]
@@ -138,10 +174,11 @@ def apply_face_customization(avatar_result, features,
     avatar_mesh_glb = build_personalized_glb(
         body3d_params, height_cm, skin_rgb, features["faceShape"],
         face_crop=face_crop, gender=_gender,
-        selfie_rgb=selfie_rgb, landmarks_2d=landmarks_2d,
+        selfie_rgb=selfie_rgb_multi, landmarks_2d=landmarks_2d_multi,
         blend_mode=blend_mode,
         face_width=face_width,
         face_height=face_height,
+        texture_png_override=prebuilt_texture_png,
     )
 
     facial_analysis = dict(avatar_result.facial_analysis or {})

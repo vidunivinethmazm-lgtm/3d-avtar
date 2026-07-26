@@ -130,7 +130,12 @@
       "Bash(identify node_modules/@tensorflow-models/face-landmarks-detection/mesh_map.jpg)",
       "Bash(python3 -c \"from PIL import Image; im=Image.open\\('node_modules/@tensorflow-models/face-landmarks-detection/mesh_map.jpg'\\); print\\(im.size\\)\")",
       "Bash(python -m pytest tests/test_ai_tryon.py tests/test_image_to_3d.py tests/test_gemini_client.py -v)",
-      "Bash(git add *)"
+      "Bash(git add *)",
+      "Bash(git commit *)",
+      "Bash(git branch *)",
+      "Bash(git remote *)",
+      "Bash(timeout 45 npx expo start --web --non-interactive)",
+      "Bash(echo \"EXIT:$?\")"
     ],
     "additionalDirectories": [
       "d:\\d\\New avatar"

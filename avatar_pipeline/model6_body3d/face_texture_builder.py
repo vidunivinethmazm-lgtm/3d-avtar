@@ -486,9 +486,18 @@ def warp_face_to_uv(
                                    uv_anchors=uv_anchors)
     dst_pts = np.array([uv_targets[i] for i in valid_indices], dtype=np.float32)
 
-    # Delaunay triangulation on the *target* (UV) points.
-    # We use the targets because we want triangles that cover UV space well.
-    tri = Delaunay(dst_pts)
+    # Delaunay triangulation on the *source* (selfie) points, not the UV
+    # targets. Triangulating in UV space picks triangle connectivity based on
+    # proximity after graph-diffusion, which doesn't respect facial topology:
+    # two points can land close together in UV space (small dst triangle)
+    # while being far apart on the actual face (huge src triangle) -- e.g. an
+    # ear landmark and an eye landmark diffused to neighbouring UV texels.
+    # Warping such a triangle stretches a large selfie region into a tiny UV
+    # patch, producing visible shattered/starburst artefacts. Triangulating
+    # in source space instead guarantees triangle connectivity follows the
+    # real, non-self-intersecting 2D face layout MediaPipe detected -- the
+    # standard approach for Delaunay-based face texture warping.
+    tri = Delaunay(src_pts)
     triangles = tri.simplices  # (T, 3) indices into dst_pts / src_pts
 
     # Warp each triangle
@@ -510,19 +519,27 @@ def warp_face_to_uv(
         if x_max <= x_min or y_max <= y_min:
             continue
 
-        # Affine transform: destination → source
-        affine_mat = cv2.getAffineTransform(dst_tri, src_tri)
-
         # Warp this triangle's region
         tri_w, tri_h = x_max - x_min + 1, y_max - y_min + 1
         if tri_w < 1 or tri_h < 1:
             continue
 
-        # Create a mask for this triangle in the destination
-        mask = np.zeros((tri_h, tri_w), dtype=np.uint8)
+        # Destination triangle in the LOCAL (cropped tri_w x tri_h) buffer's
+        # coordinate space -- warpAffine's output pixel indices below are
+        # local to that buffer (0..tri_w, 0..tri_h), not absolute canvas
+        # coordinates, so the transform must be fit against local coords too.
         tri_dst_local = dst_tri.copy()
         tri_dst_local[:, 0] -= x_min
         tri_dst_local[:, 1] -= y_min
+
+        # Forward transform src (selfie) -> local dst. cv2.warpAffine's
+        # default (no WARP_INVERSE_MAP) inverts this itself to sample: for
+        # each local dst pixel (x,y), src_rect(x,y) = selfie(M^-1(x,y)) --
+        # exactly the src pixel that triangle vertex correspondence implies.
+        affine_mat = cv2.getAffineTransform(src_tri, tri_dst_local)
+
+        # Create a mask for this triangle in the destination
+        mask = np.zeros((tri_h, tri_w), dtype=np.uint8)
         cv2.fillConvexPoly(mask, tri_dst_local.astype(np.int32), 255)
 
         # Warp the source pixels into the destination rect
@@ -603,10 +620,26 @@ def blend_face_with_skin(
                 (S // 2, center_y),
                 (semi_w, semi_h),
                 0, 0, 360, 255, -1)
+
+    # `warped_face` is zero (black) everywhere the triangulated warp didn't
+    # actually paint -- it only covers the small region the detected face
+    # landmarks span, not the whole ellipse above. Replace those unpainted
+    # pixels with skin tone *before* any blurring/blending touches them: a
+    # mask built from `warped_face` directly (even intersected with a
+    # content mask) still gets Gaussian-blurred, and blurring a mask next to
+    # true-black pixels bleeds a soft dark halo into the feathered boundary.
+    # Pre-filling means the blur only ever mixes "real face pixel" with
+    # "skin tone" -- never black.
+    gray = cv2.cvtColor(warped_face, cv2.COLOR_RGB2GRAY)
+    _, content_mask = cv2.threshold(gray, 1, 255, cv2.THRESH_BINARY)
+    content_mask_3c = cv2.cvtColor(content_mask, cv2.COLOR_GRAY2RGB) > 0
+    warped_filled = np.where(content_mask_3c, warped_face, canvas)
+
+    mask_img = cv2.bitwise_and(mask_img, content_mask)
     mask_img = cv2.GaussianBlur(mask_img, (0, 0), S * 0.06)
 
     mask_f = mask_img.astype(np.float32) / 255.0
-    blended = (warped_face.astype(np.float32) * mask_f[:, :, None] +
+    blended = (warped_filled.astype(np.float32) * mask_f[:, :, None] +
                canvas.astype(np.float32) * (1.0 - mask_f[:, :, None]))
     return np.clip(blended, 0, 255).astype(np.uint8)
 

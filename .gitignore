@@ -10,6 +10,7 @@ saved_models/
 output/
 server/sessions/
 server/ai_sessions/
+server/garment_fits/
 
 # Codex tool cache / generated data
 .codex/
@@ -19,3 +20,6 @@ mobile/
 
 # Editor
 .vscode/
+
+# Secrets
+.env

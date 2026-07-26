@@ -5,7 +5,7 @@ pandas
 scikit-learn
 matplotlib
 pillow
-opencv-python
+opencv-contrib-python==4.11.0.86
 joblib
 requests
 scipy>=1.9
